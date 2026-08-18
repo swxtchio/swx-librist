@@ -2989,11 +2989,9 @@ static bool try_listener_reassociate_by_cname(struct rist_peer *new_peer, uint64
 	return true;
 }
 
-/* Caller-side recovery when a peer goes silent past session_timeout.
- * Receiver-mode callers rebind the local socket (NAT rebind / listener
- * restart); SRP callers also reset EAP and re-handshake on the fresh socket.
- * Sender-mode callers only reach the SRP path: their miface-bound socket
- * survives a flap, so they reset EAP without rebinding (see the branches).
+/* Caller-side recovery when a peer goes silent past session_timeout:
+ * rebind the local socket (fresh source tuple for NAT/middlebox rebinds,
+ * listener restarts) and re-drive the handshake.
  * Linear backoff capped at REBIND_BACKOFF_CAP. */
 #define REBIND_BACKOFF_CAP 10
 static bool try_caller_socket_rebind(struct rist_peer *peer, uint64_t now)
@@ -3029,38 +3027,28 @@ static bool try_caller_socket_rebind(struct rist_peer *peer, uint64_t now)
 
 	if (!peer->receiver_mode) {
 #if HAVE_SRP_SUPPORT
-		/* Sender-mode leg: the miface-bound socket survives a flap, so
-		 * don't rebind it -- just reset EAP and re-drive the handshake on
-		 * the existing socket.  Only SRP deadlocks like this; plaintext/PSK
-		 * recover via normal reconnect.
-		 *
-		 * De-authenticate the leg so it drops out of the weighted sender
-		 * balancing while it is silent (the balancer keeps a leg in rotation
-		 * only while authenticated) and re-drives the connection handshake.
-		 * eap_authentication_state is rewound to 1 so the "EAP Authentication
-		 * succeeded" transition fires again when re-auth completes; that path
-		 * restores authenticated and folds the leg back into the bond at full
-		 * weight (without this, the leg re-authenticates but never rejoins
-		 * balancing, streaming only NACK retransmits). */
-		if (peer->eap_ctx == NULL)
-			return false;
-		peer->authenticated = false;
-		peer->eap_authentication_state = 1;
-		peer->dead = 0;
-		peer->timed_out = 0;
-		peer->last_pkt_received = now;
-		eap_reset_authenticatee(peer->eap_ctx);
-		peer->rebind_attempts++;
-		peer->last_rebind_time = now;
-		rist_log_priv(cctx, RIST_LOG_WARN,
-		    "Sender caller peer %"PRIu32" silent past session_timeout "
-		    "(attempt %"PRIu32"); reset EAP and re-initiated the SRP "
-		    "handshake to recover the leg without operator intervention.\n",
-		    peer->adv_peer_id, peer->rebind_attempts);
-		return true;
-#else
-		return false;
+		if (peer->eap_ctx != NULL) {
+			/* SRP sender leg: the miface-bound socket survives a flap, so
+			 * reset EAP on the existing socket instead of rebinding.
+			 * Rewinding eap_authentication_state re-fires the success
+			 * transition that folds the leg back into balancing. */
+			peer->authenticated = false;
+			peer->eap_authentication_state = 1;
+			peer->dead = 0;
+			peer->timed_out = 0;
+			peer->last_pkt_received = now;
+			eap_reset_authenticatee(peer->eap_ctx);
+			peer->rebind_attempts++;
+			peer->last_rebind_time = now;
+			rist_log_priv(cctx, RIST_LOG_WARN,
+			    "Sender caller peer %"PRIu32" silent past session_timeout "
+			    "(attempt %"PRIu32"); reset EAP and re-initiated the SRP "
+			    "handshake to recover the leg without operator intervention.\n",
+			    peer->adv_peer_id, peer->rebind_attempts);
+			return true;
+		}
 #endif
+		/* Plaintext/PSK sender leg: rebind like a receiver-mode caller. */
 	}
 
 	struct evsocket_ctx *evctx = cctx->evctx;
@@ -3089,8 +3077,11 @@ static bool try_caller_socket_rebind(struct rist_peer *peer, uint64_t now)
 	                                     rist_peer_recv_wrap,
 	                                     rist_peer_sockerr, peer);
 
-	/* Force a fresh handshake on the new tuple. */
+	/* Force a fresh handshake on the new tuple.  handled_first is re-armed
+	 * because it gates the first-packet bootstrap that authenticates a
+	 * caller when the far end's first reply arrives. */
 	peer->authenticated = false;
+	peer->handled_first = false;
 	peer->dead = 0;
 	peer->timed_out = 0;
 	peer->last_pkt_received = now;
@@ -3114,7 +3105,7 @@ static bool try_caller_socket_rebind(struct rist_peer *peer, uint64_t now)
 	peer->last_rebind_time = now;
 
 	rist_log_priv(cctx, RIST_LOG_WARN,
-	    "Receiver peer %"PRIu32" silent past session_timeout "
+	    "Caller peer %"PRIu32" silent past session_timeout "
 	    "(attempt %"PRIu32"); rebound caller socket %d->%d "
 	    "(local_port %u->%u) for NAT/dynamic-IP recovery.\n",
 	    peer->adv_peer_id, peer->rebind_attempts, old_sd, peer->sd,
