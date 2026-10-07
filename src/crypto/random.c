@@ -98,6 +98,12 @@ static void _librist_crypto_random_init(void) {
 #endif
 }
 
+#elif defined(_WIN32)
+#include <windows.h>
+#include <bcrypt.h>
+static void _librist_crypto_random_init(void) {
+	return;
+}
 #elif HAVE_NETTLE
 #include <gnutls/crypto.h>
 static void _librist_crypto_random_init(void) {
@@ -113,6 +119,10 @@ int _librist_crypto_ramdom_get_bytes(uint8_t buf[], size_t buflen) {
 	if (ctr_drbg_seed_ret != 0)
 		return ctr_drbg_seed_ret;
 	ret = mbedtls_ctr_drbg_random(&ctr_drbg_ctx, buf, buflen);
+#elif defined(_WIN32)
+    NTSTATUS nret;
+    nret = BCryptGenRandom(0, buf, buflen, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    ret = BCRYPT_SUCCESS(ret) ? 0 : -1;
 #elif HAVE_NETTLE
 	int i=0;
 	do {
