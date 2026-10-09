@@ -158,6 +158,12 @@ void test(void) {
 		platform_files += 'src/tun_darwin.c'
 		test_args += '-D_DARWIN_C_SOURCE'
 		add_project_arguments('-D_DARWIN_C_SOURCE', language: 'c')
+	elif host_machine.system() == 'freebsd' or host_machine.system() == 'dragonfly'
+		platform_files += 'src/tun_freebsd.c'
+	elif host_machine.system() == 'netbsd'
+		platform_files += 'src/tun_netbsd.c'
+	elif host_machine.system() == 'openbsd'
+		platform_files += 'src/tun_openbsd.c'
 	elif host_machine.system() == 'gnu'
 		test_args += '-D_GNU_SOURCE'
 		add_project_arguments('-D_GNU_SOURCE', language: 'c')
