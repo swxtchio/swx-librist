@@ -186,6 +186,17 @@ void test(void) {
 		endif
 	endif
 	add_project_arguments(['-Wshadow', '-pedantic-errors'], language: 'c')
+	# In C99 mode -pedantic-errors hides clang's C11 atomics, and FreeBSD's
+	# <stdatomic.h> then falls back to code that does not compile.
+	stdatomic_test = '''#include <stdatomic.h>
+atomic_flag f = ATOMIC_FLAG_INIT;
+int main(void) { return atomic_flag_test_and_set(&f); }
+'''
+	if not cc.compiles(stdatomic_test, args: ['-pedantic-errors'], name: 'stdatomic.h under -pedantic-errors')
+		if cc.has_argument('-std=c11')
+			add_project_arguments(['-std=c11'], language: 'c')
+		endif
+	endif
 	add_project_arguments(cc.get_supported_arguments([
 		'-Wundef',
 		'-Werror=vla',
