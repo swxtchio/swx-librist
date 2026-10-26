@@ -126,6 +126,19 @@ test_caller_socket_rebind = executable('test_caller_socket_rebind',
                                            stdatomic_dependency
                                        ])
 
+# Mirror image: sender-caller recovery when the receiver (listener) goes
+# silent. Plaintext/PSK sender legs rebind; SRP sender legs reset EAP.
+test_sender_socket_rebind = executable('test_sender_socket_rebind',
+                                       'test_sender_socket_rebind.c',
+                                       extra_sources,
+                                       include_directories: inc,
+                                       link_with: librist,
+                                       dependencies: [
+                                           threads,
+                                           tools_dependencies,
+                                           stdatomic_dependency
+                                       ])
+
 test_eap_authenticator_restart = executable('test_eap_authenticator_restart',
                                        'test_eap_authenticator_restart.c',
                                        extra_sources,
@@ -170,6 +183,10 @@ test('Receiver caller socket rebind on silence (plaintext)', test_caller_socket_
      suite: ['regression', 'nat'], timeout: 90)
 test('Receiver caller socket rebind on silence (psk)', test_caller_socket_rebind,
      args: ['psk'], suite: ['regression', 'nat'], timeout: 90)
+test('Sender caller rebind on receiver silence (plaintext)', test_sender_socket_rebind,
+     suite: ['regression', 'nat'], timeout: 90)
+test('Sender caller rebind on receiver silence (psk)', test_sender_socket_rebind,
+     args: ['psk'], suite: ['regression', 'nat'], timeout: 90)
 # PSK cname forgery must not take over an existing peer record.
 test('NAT rebind PSK cname hijack is refused', test_psk_cname_hijack,
      suite: ['regression', 'nat', 'security'], timeout: 90)
@@ -197,6 +214,9 @@ if have_srp
 	# intervention.  Before the fix the SRP caller was killed and stayed
 	# idle forever.
 	test('Receiver caller socket rebind on silence (srp)', test_caller_socket_rebind,
+	     args: ['srp'], suite: ['regression', 'nat', 'srp'], timeout: 120)
+	# SRP sender leg: EAP reset on the existing socket, no rebind.
+	test('Sender caller recovery on receiver silence (srp)', test_sender_socket_rebind,
 	     args: ['srp'], suite: ['regression', 'nat', 'srp'], timeout: 120)
 	# Regression for the EAP-SRP re-auth lockout after an *authenticator*
 	# (listener/hub) restart: the fresh authenticator re-challenges with
