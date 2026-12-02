@@ -1733,10 +1733,19 @@ struct rist_peer *_librist_peer_create_common(struct rist_common_ctx *cctx, stru
 		if (_librist_network_get_macaddr(p->mac_addr) < 0)
 			rist_log_priv(cctx, RIST_LOG_WARN, "Couldn't get a mac address for peer, keepalive will not contain a mac address\n");
 	}
-	/* Initialize socket */
+	/* Initialize socket: a caller binds the configured local port (store_peer_settings runs after) */
+	if (config->version >= 2)
+		p->config.local_port = config->local_port;
 	rist_create_socket(p);
 	if (p->sd < 0) {
 		rist_log_priv(cctx, RIST_LOG_ERROR, "Could not create socket\n");
+		/* Not registered with the context yet: nothing else releases what peer_initialize and the keys hold */
+		_librist_crypto_psk_rist_key_destroy(&p->key_rx);
+		_librist_crypto_psk_rist_key_destroy(&p->key_rx_odd);
+		_librist_crypto_psk_rist_key_destroy(&p->key_tx);
+		_librist_crypto_psk_rist_key_destroy(&p->key_tx_odd);
+		free(p->url);
+		pthread_mutex_destroy(&p->peer_lock);
 		free(p);
 		return NULL;
 	}
@@ -3023,7 +3032,8 @@ static bool try_caller_socket_rebind(struct rist_peer *peer, uint64_t now)
 	uint32_t backoff_mult = peer->rebind_attempts > REBIND_BACKOFF_CAP
 	                        ? REBIND_BACKOFF_CAP : peer->rebind_attempts;
 	uint64_t min_gap = (uint64_t)backoff_mult * peer->session_timeout;
-	if (peer->last_rebind_time != 0 && now > peer->last_rebind_time &&
+	/* Without a socket nothing revives a killed peer: it retries on every timeout instead. */
+	if (peer->sd >= 0 && peer->last_rebind_time != 0 && now > peer->last_rebind_time &&
 	    (now - peer->last_rebind_time) < min_gap)
 		return false;
 
@@ -3078,11 +3088,20 @@ static bool try_caller_socket_rebind(struct rist_peer *peer, uint64_t now)
 
 	rist_create_socket(peer);
 	if (peer->sd < 0) {
+		/* A required bind failed (its address is gone, say): stay without a socket and retry on the
+		 * backoff, rather than kill the peer for good. */
 		rist_log_priv(cctx, RIST_LOG_ERROR,
 		    "Caller socket rebind failed for peer %"PRIu32
-		    " (errno=%d), falling through to kill_peer.\n",
+		    " (errno=%d), retrying later.\n",
 		    peer->adv_peer_id, errno);
-		return false;
+		peer->authenticated = false;
+		peer->last_pkt_received = now;
+		if (peer->send_first_connection_event && cctx->connection_status_callback)
+			cctx->connection_status_callback(cctx->connection_status_callback_argument, peer, RIST_CONNECTION_TIMED_OUT);
+		peer->send_first_connection_event = false;
+		peer->rebind_attempts++;
+		peer->last_rebind_time = now;
+		return true;
 	}
 
 	peer->event_recv = evsocket_addevent(evctx, peer->sd, EVSOCKET_EV_READ,
@@ -3097,6 +3116,9 @@ static bool try_caller_socket_rebind(struct rist_peer *peer, uint64_t now)
 	peer->next_periodic_rtcp = now;
 	peer->next_keepalive_packet = now;
 	peer->send_keepalive = true;
+	/* The session is gone: say so, the fresh handshake reports it again */
+	if (peer->send_first_connection_event && cctx->connection_status_callback)
+		cctx->connection_status_callback(cctx->connection_status_callback_argument, peer, RIST_CONNECTION_TIMED_OUT);
 	peer->send_first_connection_event = false;
 
 #if HAVE_SRP_SUPPORT

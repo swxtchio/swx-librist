@@ -482,6 +482,48 @@ void rist_populate_cname(struct rist_peer *peer)
 	}
 }
 
+/* A caller's required bind failed: no socket, rather than one on an ephemeral port or following the
+ * routing table. */
+static void fail_caller_socket(struct rist_peer *peer)
+{
+	udpsocket_close(peer->sd);
+	peer->sd = -1;
+}
+
+#ifdef __linux__
+#include <ifaddrs.h>
+/* A caller bound to an address also binds that address's interface, so a recreated socket
+ * (try_caller_socket_rebind) leaves through the same interface as the first one. */
+static bool bind_to_address_device(struct rist_peer *peer, const struct sockaddr_storage *ss)
+{
+	struct ifaddrs *ifaddr = NULL;
+	if (getifaddrs(&ifaddr) != 0) {
+		rist_log_priv(get_cctx(peer), RIST_LOG_ERROR, "getifaddrs failed: %s\n", strerror(errno));
+		return false;
+	}
+	const char *device = NULL;
+	for (struct ifaddrs *ifa = ifaddr; ifa != NULL && device == NULL; ifa = ifa->ifa_next) {
+		if (ifa->ifa_addr == NULL || ifa->ifa_addr->sa_family != ss->ss_family)
+			continue;
+		if (ss->ss_family == AF_INET &&
+		    ((struct sockaddr_in *)ifa->ifa_addr)->sin_addr.s_addr == ((const struct sockaddr_in *)ss)->sin_addr.s_addr)
+			device = ifa->ifa_name;
+		else if (ss->ss_family == AF_INET6 &&
+		         memcmp(&((struct sockaddr_in6 *)ifa->ifa_addr)->sin6_addr, &((const struct sockaddr_in6 *)ss)->sin6_addr, sizeof(struct in6_addr)) == 0)
+			device = ifa->ifa_name;
+	}
+	bool bound = false;
+	if (device == NULL)
+		rist_log_priv(get_cctx(peer), RIST_LOG_ERROR, "No interface holds %s\n", peer->miface);
+	else if (setsockopt(peer->sd, SOL_SOCKET, SO_BINDTODEVICE, device, (socklen_t)strlen(device) + 1) != 0)
+		rist_log_priv(get_cctx(peer), RIST_LOG_ERROR, "Couldn't bind to device %s: %s\n", device, strerror(errno));
+	else
+		bound = true;
+	freeifaddrs(ifaddr);
+	return bound;
+}
+#endif
+
 void rist_create_socket(struct rist_peer *peer)
 {
 	if(!peer->address_family && rist_set_url(peer)) {
@@ -582,7 +624,15 @@ void rist_create_socket(struct rist_peer *peer)
 #else
 					rist_log_priv(get_cctx(peer), RIST_LOG_ERROR, "Couldn't bind to %s:%u: %s\n", peer->miface, peer->config.local_port, strerror(errno));
 #endif
+					fail_caller_socket(peer);
+					return;
 				}
+#ifdef __linux__
+				if (!bind_to_address_device(peer, &ss)) {
+					fail_caller_socket(peer);
+					return;
+				}
+#endif
 			}
 			else if (inet_pton(AF_INET6, peer->miface, &((struct sockaddr_in6 *)&ss)->sin6_addr) != 0) {
 				((struct sockaddr_in6 *)&ss)->sin6_family = AF_INET6;
@@ -593,7 +643,15 @@ void rist_create_socket(struct rist_peer *peer)
 #else
 					rist_log_priv(get_cctx(peer), RIST_LOG_ERROR, "Couldn't bind to %s:%u: %s\n", peer->miface, peer->config.local_port, strerror(errno));
 #endif
+					fail_caller_socket(peer);
+					return;
 				}
+#ifdef __linux__
+				if (!bind_to_address_device(peer, &ss)) {
+					fail_caller_socket(peer);
+					return;
+				}
+#endif
 			}
 #ifdef __linux__
 			else {
@@ -639,6 +697,8 @@ void rist_create_socket(struct rist_peer *peer)
 #else
 				rist_log_priv(get_cctx(peer), RIST_LOG_WARN, "Couldn't bind to local port %u: %s\n", peer->config.local_port, strerror(errno));
 #endif
+				fail_caller_socket(peer);
+				return;
 			} else {
 				rist_log_priv(get_cctx(peer), RIST_LOG_INFO, "Bound caller socket to local port %u\n", peer->config.local_port);
 			}

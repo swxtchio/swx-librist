@@ -818,7 +818,7 @@ struct rist_peer {
 	atomic_bool shutdown;
 
 	/* Timers */
-	uint32_t rtcp_keepalive_interval;
+	uint64_t rtcp_keepalive_interval; /* NTP ticks: 32 bits hold barely 1000 ms */
 	uint64_t next_periodic_rtcp;
 	uint64_t next_keepalive_packet;
 	uint64_t next_flow_attr;
