@@ -1671,6 +1671,12 @@ err:
 struct rist_peer *_librist_peer_create_common(struct rist_common_ctx *cctx, struct rist_receiver *rctx, struct rist_sender *sctx, const struct rist_peer_config *config)
 {
 	int key_size = config->key_size;
+#if !HAVE_PSK_ENCRYPTION
+	if (key_size || strlen(config->secret)) {
+		rist_log_priv(cctx, RIST_LOG_ERROR, "This librist build has no encryption: a peer with a secret or key size is refused\n");
+		return NULL;
+	}
+#endif
 	if (strlen(config->secret) && !key_size) {
 		rist_log_priv(cctx, RIST_LOG_NOTICE, "PSK Set but key size not explicitly configured, defaulting to AES256");
 		key_size = 256;

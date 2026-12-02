@@ -63,6 +63,17 @@ if not use_gnutls
 	use_gnutls = use_nettle
 endif
 
+# psk_encryption=false compiles no cipher at all: no AES (builtin, kernel AF_ALG, mbedtls or
+# nettle), no PBKDF2 key derivation and no SRP/EAP. A peer configured with a secret is refused.
+psk_encryption = get_option('psk_encryption')
+if not psk_encryption
+	message('Building without PSK encryption')
+	use_mbedtls = false
+	use_nettle = false
+	use_gnutls = false
+endif
+cdata.set10('HAVE_PSK_ENCRYPTION', psk_encryption)
+
 cdata.set10('ALLOW_INSECURE_IV_FALLBACK', get_option('allow_insecure_iv_fallback'))
 
 required_library = false
@@ -137,7 +148,7 @@ else
 		platform_files += 'src/tun_linux.c'
 		test_args += '-D_GNU_SOURCE'
 		add_project_arguments('-D_GNU_SOURCE', language: 'c')
-		if cc.check_header('linux/if_alg.h')
+		if psk_encryption and cc.check_header('linux/if_alg.h')
 			add_project_arguments(['-DLINUX_CRYPTO'], language: 'c')
 			platform_files += 'contrib/linux-crypto.c'
 		endif
@@ -324,11 +335,13 @@ if get_option('allow_obj_filter') and get_option('default_library') != 'shared' 
 endif
 
 if not mbedcrypto_lib_found and not use_gnutls
-	platform_files += [
-		'contrib/aes.c',
-		'contrib/sha256.c',
-		'contrib/fastpbkdf2.c',
-	]
+	platform_files += 'contrib/sha256.c'
+	if psk_encryption
+		platform_files += [
+			'contrib/aes.c',
+			'contrib/fastpbkdf2.c',
+		]
+	endif
 endif
 
 have_srp = mbedcrypto_lib_found or use_gnutls
@@ -349,7 +362,7 @@ config_file = configure_file(output: 'config.h', configuration: cdata)
 
 librist = library('librist',
 	'src/crypto/crypto.c',
-	'src/crypto/psk.c',
+	psk_encryption ? 'src/crypto/psk.c' : 'src/crypto/psk_disabled.c',
 	'src/proto/gre.c',
 	'src/proto/rtp.c',
 	'src/proto/rist_time.c',

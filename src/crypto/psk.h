@@ -11,7 +11,8 @@
 #include "config.h"
 #include "common/attributes.h"
 #include "librist/librist_config.h"
-#if HAVE_MBEDTLS
+#if !HAVE_PSK_ENCRYPTION
+#elif HAVE_MBEDTLS
 #include "mbedtls/aes.h"
 #elif HAVE_NETTLE
 #include <nettle/aes.h>
